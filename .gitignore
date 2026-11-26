@@ -1,0 +1,27 @@
+
+# Environment variables and secrets
+.env
+.env.*
+key.env
+
+# Python cache files
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environments
+venv/
+.venv/
+
+# Local databases
+chatbot_db*
+*.db
+*.sqlite
+*.sqlite3
+
+# IDE files
+.vscode/
+.idea/
+
+# Logs
+*.log
