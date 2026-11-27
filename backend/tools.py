@@ -5,6 +5,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from langchain.mcp import MCPAdapter
+from backend.rag import rag_tool
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -58,4 +59,4 @@ async def load_mcp_tools():
         return await adapter.list_tools()
 
 
-tools = asyncio.run(load_mcp_tools())
+tools = asyncio.run(load_mcp_tools()) + [rag_tool]

@@ -1,21 +1,25 @@
 import sys
 import asyncio
+import hashlib
 import logging
 import queue
 import threading
 import uuid
 from pathlib import Path
 
-# Add the project root to Python's import path before importing backend.
+
+# Add the project root before importing backend modules.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+
 import streamlit as st
 
 from backend import build_chatbot, retrive_all_thread_id, clear_database
 from backend.database import open_checkpointer
+from backend.rag import ingest_pdf
 from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
 
 
@@ -30,7 +34,7 @@ def ai_only_stream():
     events = queue.Queue()
 
     async def stream_graph():
-        async with  open_checkpointer() as checkpointer:
+        async with open_checkpointer() as checkpointer:
             chatbot = build_chatbot(checkpointer)
 
             async for message_chunk, metadata in chatbot.astream(
@@ -126,7 +130,7 @@ async def load_conversation(thread_id):
         }
     }
 
-    async with  open_checkpointer() as checkpointer:
+    async with open_checkpointer() as checkpointer:
         chatbot = build_chatbot(checkpointer)
         state = await chatbot.aget_state(config)
 
@@ -166,7 +170,6 @@ def display_thread(thread_id):
                 if isinstance(block, dict) and block.get("type") == "text"
             )
 
-        # Skip empty assistant messages used for tool calls.
         if not isinstance(content, str) or not content.strip():
             continue
 
@@ -194,6 +197,9 @@ if "chat_threads" not in st.session_state:
         retrive_all_thread_id()
     )
 
+if "indexed_pdf_hashes" not in st.session_state:
+    st.session_state["indexed_pdf_hashes"] = {}
+
 add_thread(st.session_state["thread_id"])
 
 
@@ -209,11 +215,44 @@ if st.sidebar.button("New chat"):
     with st.chat_message("assistant"):
         st.text("Hi! I am your AI assistant. How can I help you today?")
 
+
+
+uploaded_pdf = st.sidebar.file_uploader(
+    "Choose a PDF for this chat",
+    type=["pdf"],
+    key=f"pdf_upload_{st.session_state['thread_id']}",
+    max_upload_size=500,
+)
+
+if uploaded_pdf is not None:
+    thread_id = st.session_state["thread_id"]
+    pdf_bytes = uploaded_pdf.getvalue()
+    pdf_hash = hashlib.sha256(pdf_bytes).hexdigest()
+
+    if st.session_state["indexed_pdf_hashes"].get(thread_id) != pdf_hash:
+        try:
+            result = ingest_pdf(
+                file_bytes=pdf_bytes,
+                thread_id=thread_id,
+                filename=uploaded_pdf.name,
+            )
+
+            st.session_state["indexed_pdf_hashes"][thread_id] = pdf_hash
+            st.sidebar.success(
+                f"Indexed {result['filename']} "
+                f"({result['chunks']} chunks)"
+            )
+        except Exception as error:
+            logger.exception("PDF indexing failed")
+            st.sidebar.error(f"PDF indexing failed: {error}")
+
+
 st.sidebar.header("My Conversations")
 
 for thread_id in st.session_state["chat_threads"][::-1]:
     if st.sidebar.button(str(thread_id)):
         display_thread(thread_id)
+
 
 if st.sidebar.button("Restart"):
     asyncio.run(clear_database())
@@ -269,4 +308,4 @@ if user_input:
             st.error(
                 "I couldn’t connect to the AI service. Please try again in a moment.",
                 icon="⚠️",
-            )
+            )   

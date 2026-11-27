@@ -10,3 +10,7 @@ python-dotenv
 requests
 ddgs
 aiosqlite
+langchain-text-splitters
+langchain-chroma
+chromadb
+pypdf

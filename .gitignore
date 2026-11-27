@@ -12,6 +12,7 @@ __pycache__/
 # Virtual environments
 venv/
 .venv/
+venv314/
 
 # Local databases
 chatbot_db*
