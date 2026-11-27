@@ -10,6 +10,7 @@ from langchain_core.tools import tool
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langgraph.prebuilt import ToolRuntime
+from langchain_core.documents import Document
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +35,33 @@ def _get_collection(thread_id: str) -> Chroma:
         embedding_function=embeddings,
         persist_directory=str(CHROMA_DIR),
     )
+
+from langchain_core.documents import Document
+
+def ingest_text(text: str, thread_id: str, source: str) -> dict:
+    """Save text such as a transcript or notes in this chat's Chroma collection."""
+    if not text.strip():
+        raise ValueError("There is no text to save.")
+
+    chunks = RecursiveCharacterTextSplitter(
+        chunk_size=1000,
+        chunk_overlap=200,
+        separators=["\n\n", "\n", " ", ""],
+    ).split_documents([
+        Document(
+            page_content=text,
+            metadata={"thread_id": str(thread_id), "source": source},
+        )
+    ])
+
+    content_hash = hashlib.sha256(
+        f"{thread_id}:{source}:{text}".encode("utf-8")
+    ).hexdigest()
+    ids = [f"{content_hash}_{index}" for index in range(len(chunks))]
+
+    _get_collection(thread_id).add_documents(documents=chunks, ids=ids)
+
+    return {"source": source, "chunks": len(chunks)}
 
 
 def ingest_pdf(file_bytes: bytes, thread_id: str, filename: str) -> dict:
