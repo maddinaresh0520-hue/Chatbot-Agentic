@@ -1,39 +1,38 @@
+from pathlib import Path
 
-import sqlite3
-from langgraph.checkpoint.sqlite import SqliteSaver
-
-
-# ***************************************
-# SQLite Database Connection
-# ***************************************
-
-conn = sqlite3.connect(
-    database="chatbot_db",
-    check_same_thread=False
-)
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 
-# ***************************************
-# LangGraph Checkpointer
-# ***************************************
-
-checkpointers = SqliteSaver(
-    conn=conn
-)
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DB_PATH = PROJECT_ROOT / "chatbot_db"
 
 
-# ***************************************
-# Retrieve All Conversation Thread IDs
-# ***************************************
+def open_checkpointer():
+    return AsyncSqliteSaver.from_conn_string(str(DB_PATH))
 
-def retrive_all_thread_id():
 
-    all_tread_id = set()
+async def retrive_all_thread_id():
+    """Return unique thread IDs stored in the checkpoint database."""
+    thread_ids = set()
 
-    for checkpointer in checkpointers.list(None):
+    async with AsyncSqliteSaver.from_conn_string(str(DB_PATH)) as checkpointer:
+        async for checkpoint in checkpointer.alist(None):
+            thread_id = checkpoint.config.get("configurable", {}).get("thread_id")
+            if thread_id:
+                thread_ids.add(thread_id)
 
-        all_tread_id.add(
-            checkpointer.config['configurable']['thread_id']
-        )
+    return list(thread_ids)
 
-    return list(all_tread_id)
+
+async def clear_database():
+    """Delete all saved conversation threads."""
+    async with AsyncSqliteSaver.from_conn_string(str(DB_PATH)) as checkpointer:
+        thread_ids = set()
+
+        async for checkpoint in checkpointer.alist(None):
+            thread_id = checkpoint.config.get("configurable", {}).get("thread_id")
+            if thread_id:
+                thread_ids.add(thread_id)
+
+        for thread_id in thread_ids:
+            await checkpointer.adelete_thread(thread_id)

@@ -2,10 +2,11 @@
 streamlit
 langgraph
 langgraph-checkpoint-sqlite
-langchain
+langchain[mcp]
 langchain-core
 langchain-community
 langchain-google-genai
 python-dotenv
 requests
 ddgs
+aiosqlite

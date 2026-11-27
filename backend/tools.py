@@ -1,83 +1,61 @@
-
+import asyncio
 import os
-import time
-import requests
+import sys
+from pathlib import Path
 
-from langchain_core.tools import tool
-from langchain_community.tools import DuckDuckGoSearchRun
-from langchain_community.utilities import DuckDuckGoSearchAPIWrapper
-
-
-# ***************************************
-# DuckDuckGo Search Configuration
-# ***************************************
-
-search_wrapper = DuckDuckGoSearchAPIWrapper(
-    region="us-en",
-    backend="html",
-)
-
-search_tool = DuckDuckGoSearchRun(
-    region="us-en",
-    backend="html",
-    api_wrapper=search_wrapper
-)
+from dotenv import load_dotenv
+from langchain.mcp import MCPAdapter
 
 
-# ***************************************
-# Web Search Tool
-# ***************************************
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+LOCAL_MCP_SERVER = PROJECT_ROOT / "local_mcp.py"
 
-@tool
-def search_web(query: str) -> str:
-    """Search the web with DuckDuckGo."""
+# Load keys before launching either MCP server.
+load_dotenv(PROJECT_ROOT / ".env")
 
-    for attempt in range(2):
+youtube_env = {
+    key: os.environ[key]
+    for key in (
+        "YOUTUBE_API_KEY",
+        "YOUTUBE_API_KEY2",
+        "YOUTUBE_API_KEY3",
+        "YOUTUBE_TRANSCRIPT_LANG",
+    )
+    if os.getenv(key)
+}
 
-        try:
-            return search_tool.invoke(query)
-
-        except Exception as e:
-
-            if attempt == 1:
-                return f"Search failed after two attempts: {type(e).__name__}: {e}"
-
-            time.sleep(1)
-
-
-# ***************************************
-# Stock Price Tool
-# ***************************************
-
-@tool
-def get_stock_price(symbol: str) -> dict:
-    """
-    Fetch latest stock price for a given symbol
-    using Alpha Vantage.
-    """
-
-    api_key = os.getenv("ALPHAVANTAGE_API_KEY")
-
-    if not api_key:
-        raise ValueError("ALPHAVANTAGE_API_KEY is missing in .env")
-
-    url = (
-        "https://www.alphavantage.co/query"
-        f"?function=GLOBAL_QUOTE&symbol={symbol}&apikey={api_key}"
+if not any(
+    youtube_env.get(key)
+    for key in ("YOUTUBE_API_KEY", "YOUTUBE_API_KEY2", "YOUTUBE_API_KEY3")
+):
+    raise RuntimeError(
+        "Add YOUTUBE_API_KEY to the project .env file before starting the app."
     )
 
-    response = requests.get(url, timeout=30)
 
-    response.raise_for_status()
+MCP_SERVERS = {
+    "mcpServers": {
+        "chatbot": {
+            "command": sys.executable,
+            "args": [str(LOCAL_MCP_SERVER)],
+        },
+        "youtube": {
+            # Launch npx through Windows Command Prompt.
+            "command": "cmd.exe",
+            "args": [
+                "/d",
+                "/c",
+                "npx -y zubeid-youtube-mcp-server",
+            ],
+            "env": youtube_env,
+        },
+    }
+}
 
-    return response.json()
+
+async def load_mcp_tools():
+    async with MCPAdapter(MCP_SERVERS) as adapter:
+        return await adapter.list_tools()
 
 
-# ***************************************
-# Register Tools
-# ***************************************
-
-tools = [
-    search_web,
-    get_stock_price
-]
+tools = asyncio.run(load_mcp_tools())
