@@ -20,20 +20,48 @@ Google Gemini acts as the LLM for understanding queries and generating responses
 
 The application integrates MCP servers to provide external tools and combines them with a custom RAG tool for document-based information retrieval.
 
+
 ## Tech Stack
 
-- **Programming Language:** Python
-- **Agent Framework:** LangGraph
-- **LLM Orchestration:** LangChain
-- **LLM:** Google Gemini
-- **MCP Integration:** Model Context Protocol (MCP), LangChain MCPAdapter
-- **YouTube Integration:** zubeid-youtube-mcp-server
-- **Web Search:** DuckDuckGo Search
-- **Custom Tools:** Python-based Local MCP Server
-- **RAG:** Custom Retrieval-Augmented Generation Tool
-- **Database:** SQLite
-- **Frontend:** Streamlit
-- **Environment Management:** Python-dotenv
+### Programming Language
+- Python
+
+### Agent Framework
+- LangChain
+- LangGraph
+
+### LLM
+- Google Gemini
+
+### MCP Integration
+- Model Context Protocol (MCP)
+- FastMCP
+- LangChain MCP Adapters
+- YouTube MCP Server
+
+### Search and External Tools
+- DuckDuckGo Search
+- Stock Market Tools
+
+### RAG and Vector Database
+- ChromaDB
+- LangChain Chroma
+- LangChain Text Splitters
+- PyPDF
+
+### Database and Memory
+- SQLite
+- LangGraph Checkpoint SQLite
+
+### Frontend
+- Streamlit
+
+### Utilities
+- Python-dotenv
+- Requests
+- Uvicorn
+
+
 
 ## Key Features
 
