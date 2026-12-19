@@ -238,7 +238,7 @@ if uploaded_pdf is not None:
             )
 
             st.session_state["indexed_pdf_hashes"][thread_id] = pdf_hash
-            st.sidebar.success(
+            st.success(
                 f"Indexed {result['filename']} "
                 f"({result['chunks']} chunks)"
             )

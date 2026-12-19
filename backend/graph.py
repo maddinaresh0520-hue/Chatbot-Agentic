@@ -3,7 +3,7 @@ from langgraph.prebuilt import ToolNode
 from langgraph.types import RetryPolicy
 
 from backend.state import messages
-from backend.nodes import chat_node
+from backend.nodes import chat_node, index_youtube_transcript
 from backend.tools import tools
 from backend.edges import route_tools
 
@@ -31,6 +31,8 @@ def build_chatbot(checkpointer):
         ToolNode(tools, messages_key="messages"),
     )
 
+    graph.add_node("index_youtube_transcript", index_youtube_transcript)
+
     graph.add_edge(START, "chat_node")
 
     graph.add_conditional_edges(
@@ -42,6 +44,7 @@ def build_chatbot(checkpointer):
         },
     )
 
-    graph.add_edge("tools", "chat_node")
+    graph.add_edge("tools", "index_youtube_transcript")
+    graph.add_edge("index_youtube_transcript", "chat_node")
 
     return graph.compile(checkpointer=checkpointer)
