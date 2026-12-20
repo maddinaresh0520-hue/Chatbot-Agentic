@@ -1,23 +1,24 @@
-
+from langgraph.graph import END
 from langgraph.prebuilt import tools_condition
 
 
-# ***************************************
-# Conditional Routing
-# ***************************************
-
 def route_tools(state):
-    """
-    Checks the latest AI message.
-
-    If the AI requests a tool:
-        Route to ToolNode.
-
-    If the AI does not request a tool:
-        Route to END.
-    """
-
+    """Route to tools when the latest AI message requests one."""
     return tools_condition(
         state,
-        messages_key="messages"
+        messages_key="messages",
     )
+
+
+def connect_edges(graph):
+    """Connect the registered chatbot nodes into the workflow."""
+    graph.add_conditional_edges(
+        "chat_node",
+        route_tools,
+        {
+            "tools": "tools",
+            END: END,
+        },
+    )
+
+    graph.add_edge("tools", "index_youtube_transcript")

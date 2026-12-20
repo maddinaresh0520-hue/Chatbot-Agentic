@@ -21,6 +21,7 @@ from backend import build_chatbot, retrive_all_thread_id, clear_database
 from backend.database import open_checkpointer
 from backend.rag import ingest_pdf
 from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
+from langgraph.types import Command
 
 
 logger = logging.getLogger(__name__)
@@ -30,16 +31,46 @@ logger = logging.getLogger(__name__)
 # Stream async LangGraph output to Streamlit
 # ***************************************
 
-def ai_only_stream():
+def ai_only_stream(
+    resume_decision=None,
+    resume_thread_id=None,
+    resume_user_text=None,
+    status_holder=None,
+    show_tool_status=True,
+):
+    status_holder = status_holder or {"box": None}
     events = queue.Queue()
 
     async def stream_graph():
+        buffered_text = []
+
         async with open_checkpointer() as checkpointer:
             chatbot = build_chatbot(checkpointer)
+            run_config = {
+                "configurable": {
+                    "thread_id": (
+                        resume_thread_id
+                        or CONFIG["configurable"]["thread_id"]
+                    ),
+                }
+            }
+
+            graph_input = (
+                {"messages": [HumanMessage(content=user_input)]}
+                if resume_decision is None
+                else Command(
+                    resume=resume_decision,
+                    update=(
+                        {"messages": [HumanMessage(content=resume_user_text)]}
+                        if resume_user_text
+                        else None
+                    ),
+                )
+            )
 
             async for message_chunk, metadata in chatbot.astream(
-                {"messages": [HumanMessage(content=user_input)]},
-                config=CONFIG,
+                graph_input,
+                config=run_config,
                 stream_mode="messages",
             ):
                 if isinstance(message_chunk, ToolMessage):
@@ -47,21 +78,60 @@ def ai_only_stream():
                         "tool",
                         getattr(message_chunk, "name", "tool"),
                     ))
+                    continue
 
-                elif isinstance(message_chunk, AIMessage):
-                    content = message_chunk.content
+                if not isinstance(message_chunk, AIMessage):
+                    continue
 
-                    if isinstance(content, str) and content:
-                        events.put(("text", content))
+                # Ignore text attached to a tool call.
+                if (
+                    getattr(message_chunk, "tool_calls", None)
+                    or getattr(message_chunk, "tool_call_chunks", None)
+                ):
+                    continue
 
-                    elif isinstance(content, list):
-                        for block in content:
-                            if (
-                                isinstance(block, dict)
-                                and block.get("type") == "text"
-                                and block.get("text")
-                            ):
-                                events.put(("text", block["text"]))
+                content = message_chunk.content
+
+                if isinstance(content, str) and content:
+                    buffered_text.append(content)
+
+                elif isinstance(content, list):
+                    for block in content:
+                        if (
+                            isinstance(block, dict)
+                            and block.get("type") == "text"
+                            and block.get("text")
+                        ):
+                            buffered_text.append(block["text"])
+
+            # Check for the approval interrupt before displaying any buffered
+            # AI text from this graph run.
+            snapshot = await chatbot.aget_state(run_config)
+
+            for task in snapshot.tasks:
+                for pending_interrupt in task.interrupts:
+                    payload = getattr(pending_interrupt, "value", None)
+
+                    if (
+                        isinstance(payload, dict)
+                        and payload.get("type")
+                        == "youtube_transcript_approval"
+                    ):
+                        events.put((
+                            "approval",
+                            {
+                                **payload,
+                                "thread_id": (
+                                    run_config["configurable"]["thread_id"]
+                                ),
+                            },
+                        ))
+                        return
+
+            # No approval is pending, so this is a normal response or the
+            # response after the user chose Yes or No.
+            for text in buffered_text:
+                events.put(("text", text))
 
     def run_graph():
         try:
@@ -78,6 +148,9 @@ def ai_only_stream():
         event_type, value = events.get()
 
         if event_type == "tool":
+            if not show_tool_status:
+                continue
+
             if status_holder["box"] is None:
                 status_holder["box"] = st.status(
                     f"🔧 Using `{value}` …",
@@ -95,6 +168,9 @@ def ai_only_stream():
 
         elif event_type == "error":
             raise value
+
+        elif event_type == "approval":
+            st.session_state["pending_transcript_approval"] = value
 
         elif event_type == "done":
             break
@@ -115,12 +191,66 @@ def add_thread(thread_id):
         st.session_state["chat_threads"].append(thread_id)
 
 
+def resume_transcript_approval(approval, decision, user_text):
+    """Resume the paused graph after a Yes or No decision."""
+    st.session_state["pending_transcript_approval"] = None
+
+    st.session_state["message_history"].append({
+        "role": "user",
+        "content": user_text,
+    })
+
+    with st.chat_message("user"):
+        st.text(user_text)
+
+    with st.chat_message("assistant"):
+        status_holder = {"box": None}
+
+        if decision:
+            status_holder["box"] = st.status(
+                "Adding transcript to RAG…",
+                expanded=False,
+            )
+
+        try:
+            ai_message = st.write_stream(ai_only_stream(
+                resume_decision=decision,
+                resume_thread_id=approval.get("thread_id"),
+                resume_user_text=user_text,
+                status_holder=status_holder,
+                show_tool_status=decision,
+            ))
+
+            if decision and status_holder["box"] is not None:
+                status_holder["box"].update(
+                    label="✅ Transcript added to RAG",
+                    state="complete",
+                    expanded=False,
+                )
+
+            if ai_message and ai_message.strip():
+                st.session_state["message_history"].append({
+                    "role": "assistant",
+                    "content": ai_message,
+                })
+
+        except Exception:
+            logger.exception("Transcript approval resume failed")
+            st.error(
+                "I couldn’t finish the transcript decision.",
+                icon="⚠️",
+            )
+
+    st.rerun()
+
+
 def reset_chat():
     thread_id = generate_thread_id()
 
     st.session_state["thread_id"] = thread_id
     add_thread(thread_id)
     st.session_state["message_history"] = []
+    st.session_state["pending_transcript_approval"] = None
 
 
 async def load_conversation(thread_id):
@@ -134,13 +264,33 @@ async def load_conversation(thread_id):
         chatbot = build_chatbot(checkpointer)
         state = await chatbot.aget_state(config)
 
-    return state.values.get("messages", [])
+    pending_approval = None
+
+    for task in state.tasks:
+        for pending_interrupt in task.interrupts:
+            payload = getattr(pending_interrupt, "value", None)
+
+            if (
+                isinstance(payload, dict)
+                and payload.get("type") == "youtube_transcript_approval"
+            ):
+                pending_approval = {
+                    **payload,
+                    "thread_id": thread_id,
+                }
+                break
+
+        if pending_approval:
+            break
+
+    return state.values.get("messages", []), pending_approval
 
 
 def clear_chat_history():
     st.session_state["thread_id"] = generate_thread_id()
     st.session_state["message_history"] = []
     st.session_state["chat_threads"] = []
+    st.session_state["pending_transcript_approval"] = None
 
     add_thread(st.session_state["thread_id"])
 
@@ -150,7 +300,7 @@ def clear_chat_history():
 # ***************************************
 
 def display_thread(thread_id):
-    messages = asyncio.run(load_conversation(thread_id))
+    messages, pending_approval = asyncio.run(load_conversation(thread_id))
     displayed_messages = []
 
     for message in messages:
@@ -180,6 +330,7 @@ def display_thread(thread_id):
 
     st.session_state["thread_id"] = thread_id
     st.session_state["message_history"] = displayed_messages
+    st.session_state["pending_transcript_approval"] = pending_approval
 
 
 # ***************************************
@@ -200,6 +351,9 @@ if "chat_threads" not in st.session_state:
 if "indexed_pdf_hashes" not in st.session_state:
     st.session_state["indexed_pdf_hashes"] = {}
 
+if "pending_transcript_approval" not in st.session_state:
+    st.session_state["pending_transcript_approval"] = None
+
 add_thread(st.session_state["thread_id"])
 
 
@@ -214,7 +368,6 @@ if st.sidebar.button("New chat"):
 
     with st.chat_message("assistant"):
         st.text("Hi! I am your AI assistant. How can I help you today?")
-
 
 
 uploaded_pdf = st.sidebar.file_uploader(
@@ -271,9 +424,17 @@ CONFIG = {
 
 for msg in st.session_state["message_history"]:
     with st.chat_message(msg["role"]):
-        st.text(msg["content"])
+        st.markdown(msg["content"])
 
+
+# Keep the input bar visible while approval is pending.
+approval_pending = st.session_state.get("pending_transcript_approval")
 user_input = st.chat_input("Type here")
+
+if user_input and approval_pending:
+    st.warning("Please choose Yes or No for the transcript first.")
+    user_input = None
+
 
 if user_input:
     status_holder = {"box": None}
@@ -288,24 +449,69 @@ if user_input:
 
     with st.chat_message("assistant"):
         try:
-            ai_message = st.write_stream(ai_only_stream())
+            ai_message = st.write_stream(
+                ai_only_stream(status_holder=status_holder)
+            )
 
             if status_holder["box"] is not None:
                 status_holder["box"].update(
-                    label="✅ Tool finished",
+                    label=(
+                        "📄 Transcript ready for your approval"
+                        if st.session_state.get(
+                            "pending_transcript_approval"
+                        )
+                        else "✅ Tool finished"
+                    ),
                     state="complete",
                     expanded=False,
                 )
 
-            st.session_state["message_history"].append({
-                "role": "assistant",
-                "content": ai_message,
-            })
+            if ai_message and ai_message.strip():
+                st.session_state["message_history"].append({
+                    "role": "assistant",
+                    "content": ai_message,
+                })
 
         except Exception:
             logger.exception("AI service request failed")
-
             st.error(
-                "I couldn’t connect to the AI service. Please try again in a moment.",
+                "I couldn’t connect to the AI service. "
+                "Please try again in a moment.",
                 icon="⚠️",
-            )   
+            )
+
+
+# ***************************************
+# Human approval for YouTube transcript indexing
+# ***************************************
+
+pending_approval = st.session_state.get("pending_transcript_approval")
+
+if pending_approval:
+    st.info(
+        f"A transcript is ready from "
+        f"{pending_approval.get('source', 'YouTube')}. "
+        "Choose whether to add it to this chat’s RAG collection."
+    )
+
+    yes_column, no_column = st.columns(2)
+
+    if yes_column.button(
+        "Yes, add transcript to RAG",
+        key="approve_youtube_transcript",
+    ):
+        resume_transcript_approval(
+            pending_approval,
+            True,
+            "Yes, add the transcript to the RAG",
+        )
+
+    if no_column.button(
+        "No, skip RAG",
+        key="skip_youtube_transcript",
+    ):
+        resume_transcript_approval(
+            pending_approval,
+            False,
+            "No, skip the RAG",
+        )

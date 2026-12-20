@@ -1,16 +1,18 @@
-from langgraph.graph import StateGraph, START, END
+from langgraph.graph import StateGraph, START
 from langgraph.prebuilt import ToolNode
 from langgraph.types import RetryPolicy
 
 from backend.state import messages
-from backend.nodes import chat_node, index_youtube_transcript
+from backend.nodes import chat_node
+from backend.rag import index_youtube_transcript
 from backend.tools import tools
-from backend.edges import route_tools
+from backend.edges import connect_edges
 
 
 def build_chatbot(checkpointer):
     graph = StateGraph(messages)
 
+    # Gemini reads the conversation and either answers or requests a tool.
     graph.add_node(
         "chat_node",
         chat_node,
@@ -26,25 +28,22 @@ def build_chatbot(checkpointer):
         ),
     )
 
+    # Runs the tool requested by Gemini.
     graph.add_node(
         "tools",
         ToolNode(tools, messages_key="messages"),
     )
 
-    graph.add_node("index_youtube_transcript", index_youtube_transcript)
+    # Pauses for approval; only the No path displays the full transcript.
+    graph.add_node(
+        "index_youtube_transcript",
+        index_youtube_transcript,
+    )
 
     graph.add_edge(START, "chat_node")
 
-    graph.add_conditional_edges(
-        "chat_node",
-        route_tools,
-        {
-            "tools": "tools",
-            END: END,
-        },
-    )
+    # Connect the nodes, including tool routing and transcript approval flow.
+    connect_edges(graph)
 
-    graph.add_edge("tools", "index_youtube_transcript")
-    graph.add_edge("index_youtube_transcript", "chat_node")
-
+    # The checkpointer is needed to pause and resume at the approval interrupt.
     return graph.compile(checkpointer=checkpointer)
